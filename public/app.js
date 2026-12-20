@@ -80,7 +80,7 @@ async function loadTab() {
       const data = await post('/api/m3u', { url: p.url });
       if (token !== S.loadToken) return;
       S.m3uEpgUrl = p.epgUrl || data.epgUrl.split(',')[0] || '';
-      S.items = data.channels.map((c) => ({ id: c.id, name: c.name, logo: c.logo, cat: c.group, url: c.url, headers: c.headers, epgId: c.tvgId }));
+      S.items = data.channels.map((c) => ({ id: c.id, name: c.name, logo: c.logo, cat: c.group, url: c.url, headers: c.headers, epgId: c.tvgId, catchup: c.catchup, catchupSource: c.catchupSource, catchupDays: c.catchupDays }));
       const groups = [...new Set(S.items.map((i) => i.cat))].sort((a, b) => a.localeCompare(b));
       S.cats = groups.map((g) => ({ id: g, name: g }));
     } else {
@@ -89,7 +89,7 @@ async function loadTab() {
       if (token !== S.loadToken) return;
       S.cats = (Array.isArray(cats) ? cats : []).map((c) => ({ id: String(c.category_id), name: c.category_name }));
       const arr = Array.isArray(list) ? list : [];
-      if (S.tab === 'live') S.items = arr.map((s) => ({ id: String(s.stream_id), name: s.name, logo: s.stream_icon, cat: String(s.category_id), epgId: s.epg_channel_id, num: s.num, archive: +s.tv_archive || 0 }));
+      if (S.tab === 'live') S.items = arr.map((s) => ({ id: String(s.stream_id), name: s.name, logo: s.stream_icon, cat: String(s.category_id), epgId: s.epg_channel_id, num: s.num, archive: +s.tv_archive || 0, archiveDays: +s.tv_archive_duration || 0 }));
       if (S.tab === 'movies') S.items = arr.map((s) => ({ id: String(s.stream_id), name: s.name, logo: s.stream_icon, cat: String(s.category_id), ext: s.container_extension || 'mp4', rating: s.rating }));
       if (S.tab === 'series') S.items = arr.map((s) => ({ id: String(s.series_id), name: s.name, logo: s.cover, cat: String(s.category_id), rating: s.rating }));
     }
@@ -140,7 +140,7 @@ function channelRow(it, f) {
   const key = itemKey('live', it);
   return `<div class="ch ${key === S.playingKey ? 'playing' : ''}" data-kind="live" data-id="${esc(it.id)}" tabindex="0">
     <img class="logo" loading="lazy" src="${esc(it.logo || FALLBACK_LOGO)}" onerror="this.src='${FALLBACK_LOGO}'" alt="">
-    <div class="meta"><div class="name">${it.num ? `<span class="muted">${esc(it.num)}</span> ` : ''}${esc(it.name)}</div><div class="epg" data-epg="${esc(it.id)}"></div></div>
+    <div class="meta"><div class="name">${it.num ? `<span class="muted">${esc(it.num)}</span> ` : ''}${esc(it.name)}${catchupDays(it) ? ' <span class="cu-icon" title="Catch-up available">⏪</span>' : ''}</div><div class="epg" data-epg="${esc(it.id)}"></div></div>
     <button class="star ${f[key] ? 'on' : ''}" data-star aria-label="Favorite">★</button></div>`;
 }
 function card(kind, it, f) {
@@ -218,7 +218,7 @@ async function shortEpg(id) {
   if (!nowCache.has(key)) nowCache.set(key, xt('get_short_epg', { stream_id: id, limit: 2 }).then((d) => (d.epg_listings || []).map(xtProg)));
   return nowCache.get(key);
 }
-const xtProg = (e) => ({ start: +e.start_timestamp, stop: +e.stop_timestamp, title: b64(e.title), desc: b64(e.description) });
+const xtProg = (e) => ({ start: +e.start_timestamp, stop: +e.stop_timestamp, title: b64(e.title), desc: b64(e.description), ...(e.has_archive !== undefined ? { archive: +e.has_archive } : {}) });
 
 // ---------------- player ----------------
 const video = $('#video');
@@ -253,7 +253,8 @@ function playSources(sources) {
       } else return fail('HLS unsupported');
     } else if (src.type === 'ts') {
       if (!(window.mpegts && mpegts.getFeatureList().mseLivePlayback)) return fail('MPEG-TS unsupported');
-      mts = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: new URL(u, location.href).href }, { enableStashBuffer: false, liveBufferLatencyChasing: true });
+      const live = src.live !== false;
+      mts = mpegts.createPlayer({ type: 'mpegts', isLive: live, url: new URL(u, location.href).href }, live ? { enableStashBuffer: false, liveBufferLatencyChasing: true } : { enableStashBuffer: true });
       mts.on(mpegts.Events.ERROR, (t, d) => fail(d || t));
       mts.attachMediaElement(video); mts.load();
     } else {
@@ -265,26 +266,136 @@ function playSources(sources) {
   next();
 }
 
-// ---------------- live ----------------
+// ---------------- live + catch-up ----------------
 let nowTimer;
-function playLive(it) {
+const DAY = 86400;
+
+/** how many days back this channel can be replayed (0 = no catch-up) */
+function catchupDays(it) {
+  if (!it) return 0;
+  if (S.profile?.type === 'm3u') return it.catchup ? (+it.catchupDays || 7) : 0;
+  return +it.archive ? (+it.archiveDays || 3) : 0;
+}
+
+function liveSources(it) {
   const p = S.profile;
-  S.playingKey = itemKey('live', it);
-  document.querySelectorAll('.ch.playing').forEach((e) => e.classList.remove('playing'));
-  document.querySelectorAll(`.ch[data-id="${CSS.escape(it.id)}"]`).forEach((e) => e.classList.add('playing'));
-  store.set('last:' + p.id, it);
   if (p.type === 'm3u') {
     const isTs = /\.ts(\?|$)/i.test(it.url);
-    playSources([{ url: it.url, type: isTs ? 'ts' : /\.(mp4|mkv|webm)(\?|$)/i.test(it.url) ? 'file' : 'hls', headers: it.headers }, ...(isTs ? [] : [{ url: it.url, type: 'ts', headers: it.headers }])]);
-  } else {
-    const b = `${xtBase(p)}/live/${enc(p.username)}/${enc(p.password)}/${it.id}`;
-    playSources([{ url: b + '.m3u8', type: 'hls' }, { url: b + '.ts', type: 'ts' }]);
+    return [{ url: it.url, type: isTs ? 'ts' : /\.(mp4|mkv|webm)(\?|$)/i.test(it.url) ? 'file' : 'hls', headers: it.headers }, ...(isTs ? [] : [{ url: it.url, type: 'ts', headers: it.headers }])];
   }
-  $('#nowBar').innerHTML = `<h2>${esc(it.name)}</h2><div class="muted" id="nowLine"></div>`;
+  const b = `${xtBase(p)}/live/${enc(p.username)}/${enc(p.password)}/${it.id}`;
+  return [{ url: b + '.m3u8', type: 'hls' }, { url: b + '.ts', type: 'ts' }];
+}
+
+// --- time helpers ---
+function partsInTz(ms, tz) {
+  const o = {};
+  let parts;
+  try { parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz || undefined, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(ms); }
+  catch { parts = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(ms); }
+  for (const p of parts) o[p.type] = p.value;
+  return { Y: o.year, m: o.month, d: o.day, H: o.hour === '24' ? '00' : o.hour, M: o.minute, S: o.second };
+}
+const fmtTokens = (ms, fmt, tz) => { const t = partsInTz(ms, tz); return fmt.replace(/[YmdHMS]/g, (c) => t[c]); };
+const dayStart = (offset) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + offset); return d.getTime() / 1000; };
+function dayLabel(offset) {
+  if (offset === 0) return 'Today'; if (offset === -1) return 'Yesterday'; if (offset === 1) return 'Tomorrow';
+  return new Date(dayStart(offset) * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+// Xtream timeshift needs the provider's timezone
+let tzPromise = null;
+function serverTz() {
+  if (!tzPromise) tzPromise = xt(undefined, {}).then((d) => d.server_info?.timezone || '').catch(() => '');
+  return tzPromise;
+}
+
+/** build catch-up sources for a past programme (start/stop in unix seconds) */
+async function catchupSources(it, prog) {
+  const p = S.profile;
+  const start = Math.floor(prog.start), stop = Math.ceil(prog.stop), now = Math.floor(Date.now() / 1000);
+  const durSec = stop - start, durMin = Math.ceil(durSec / 60);
+  if (p.type !== 'm3u') {
+    const tz = await serverTz();
+    const st = fmtTokens(start * 1000, 'Y-m-d:H-M', tz);
+    const b = xtBase(p), u = enc(p.username), pw = enc(p.password);
+    return [
+      { url: `${b}/timeshift/${u}/${pw}/${durMin}/${st}/${it.id}.ts`, type: 'ts', live: false },
+      { url: `${b}/streaming/timeshift.php?username=${u}&password=${pw}&stream=${it.id}&start=${st}&duration=${durMin}`, type: 'ts', live: false },
+      { url: `${b}/timeshift/${u}/${pw}/${durMin}/${st}/${it.id}.m3u8`, type: 'hls' },
+    ];
+  }
+  // M3U catch-up conventions (as used by Kodi IPTV Simple / TiviMate)
+  const fill = (tpl) => tpl
+    .replace(/\$?\{(utc|start|utcend|end|lutc|now|timestamp):([^}]+)\}/g, (_, k, f) => fmtTokens(({ utc: start, start, utcend: stop, end: stop }[k] ?? now) * 1000, f))
+    .replace(/\$?\{duration:(\d+)\}/g, (_, n) => String(Math.round(durSec / +n)))
+    .replace(/\$?\{(utc|start)\}/g, start).replace(/\$?\{(utcend|end)\}/g, stop)
+    .replace(/\$?\{(lutc|now|timestamp)\}/g, now).replace(/\$?\{duration\}/g, durSec)
+    .replace(/\$?\{offset\}/g, now - start)
+    .replace(/\{([YmdHMS])\}/g, (_, c) => partsInTz(start * 1000)[c]);
+  const mode = String(it.catchup).toLowerCase();
+  let url;
+  if (mode === 'append') url = it.url + fill(it.catchupSource);
+  else if ((mode === 'default' || mode === 'catchup') && it.catchupSource) url = /^https?:/i.test(it.catchupSource) ? fill(it.catchupSource) : it.url + fill(it.catchupSource);
+  else if (mode === 'flussonic' || mode === 'flussonic-hls' || mode === 'fs' || mode === 'flussonic-ts') {
+    url = /\/mpegts(\?|$)/.test(it.url) ? it.url.replace(/\/mpegts(\?|$)/, `/timeshift_abs-${start}.ts$1`)
+      : it.url.replace(/\/([\w-]+)\.m3u8(\?|$)/, `/$1-${start}-${durSec}.m3u8$2`);
+  } else if (mode === 'xc') {
+    const m = it.url.match(/^(https?:\/\/[^/]+)\/(?:live\/)?([^/]+)\/([^/]+)\/(\d+)(\.\w+)?$/);
+    if (m) url = `${m[1]}/timeshift/${m[2]}/${m[3]}/${durMin}/${fmtTokens(start * 1000, 'Y-m-d:H-M')}/${m[4]}.ts`;
+  }
+  if (!url) url = it.url + (it.url.includes('?') ? '&' : '?') + `utc=${start}&lutc=${now}`; // "shift"
+  const isHls = /\.m3u8?(\?|$)/i.test(url);
+  return [{ url, type: isHls ? 'hls' : 'ts', live: false, headers: it.headers }, ...(isHls ? [] : [{ url, type: 'hls', headers: it.headers }])];
+}
+
+function markPlaying(it) {
+  document.querySelectorAll('.ch.playing').forEach((e) => e.classList.remove('playing'));
+  document.querySelectorAll(`.ch[data-id="${CSS.escape(it.id)}"]`).forEach((e) => e.classList.add('playing'));
+}
+
+function playLive(it) {
+  const p = S.profile;
+  const sameChannel = S.playingKey === itemKey('live', it) && S.liveItem;
+  S.playingKey = itemKey('live', it); S.liveItem = it; S.catchup = null;
+  markPlaying(it);
+  store.set('last:' + p.id, it);
+  playSources(liveSources(it));
+  renderNowBar();
+  if (sameChannel && S.guideList) { S.guideDay = 0; renderGuide(true); updateNowLine(); return; }
+  S.guideDay = 0; S.guideList = null;
   $('#detail').innerHTML = '<h3>TV guide</h3><div class="muted">Loading guide…</div>';
   clearInterval(nowTimer);
   loadSchedule(it);
   nowTimer = setInterval(() => loadSchedule(it, true), 60e3);
+}
+
+async function playCatchup(prog) {
+  const it = S.liveItem; if (!it) return;
+  S.catchup = prog;
+  renderNowBar(); renderGuide(false);
+  playSources(await catchupSources(it, prog));
+}
+
+function renderNowBar() {
+  const it = S.liveItem; const c = S.catchup;
+  const days = catchupDays(it);
+  if (c) {
+    $('#nowBar').innerHTML = `<h2>${esc(it.name)} <span class="badge">CATCH-UP</span></h2>
+      <div class="muted">${esc(c.title)} · ${dayLabel(Math.floor((c.start - dayStart(0)) / DAY))} ${fmtTime(c.start * 1000)}–${fmtTime(c.stop * 1000)}</div>
+      <button class="btn live-btn" data-golive>● Back to live</button>`;
+  } else {
+    $('#nowBar').innerHTML = `<h2>${esc(it.name)}${days ? ` <span class="badge soft" title="Catch-up available">⏪ ${days} day${days > 1 ? 's' : ''}</span>` : ''}</h2><div class="muted" id="nowLine"></div>`;
+  }
+}
+
+function updateNowLine() {
+  const el = $('#nowLine'); if (!el || !S.guideList) return;
+  const now = Date.now() / 1000;
+  const cur = S.guideList.find((x) => x.start <= now && x.stop > now);
+  if (!cur) { el.innerHTML = ''; return; }
+  const pct = Math.min(100, ((now - cur.start) / (cur.stop - cur.start)) * 100);
+  el.innerHTML = `Now: <b>${esc(cur.title)}</b> · ${fmtTime(cur.start * 1000)}–${fmtTime(cur.stop * 1000)}<div class="progress"><div style="width:${pct}%"></div></div>`;
 }
 
 async function loadSchedule(it, quiet) {
@@ -300,18 +411,61 @@ async function loadSchedule(it, quiet) {
     }
   } catch { list = []; }
   if (S.playingKey !== itemKey('live', it)) return;
-  const now = Date.now() / 1000;
-  list = list.filter((x) => x.stop > now - 1800).sort((a, b) => a.start - b.start).slice(0, 40);
-  const cur = list.find((x) => x.start <= now && x.stop > now);
-  if (cur) {
-    const pct = Math.min(100, ((now - cur.start) / (cur.stop - cur.start)) * 100);
-    $('#nowLine') && ($('#nowLine').innerHTML = `Now: <b>${esc(cur.title)}</b> · ${fmtTime(cur.start * 1000)}–${fmtTime(cur.stop * 1000)}<div class="progress"><div style="width:${pct}%"></div></div>`);
-  }
-  if (quiet && !cur) return;
-  $('#detail').innerHTML = '<h3>TV guide</h3>' + (list.length ? list.map((x) =>
-    `<div class="prog ${x === cur ? 'now' : ''}"><div class="time">${fmtTime(x.start * 1000)}–${fmtTime(x.stop * 1000)}</div><div><div>${esc(x.title)}</div>${x.desc ? `<div class="desc">${esc(x.desc)}</div>` : ''}</div></div>`).join('')
-    : `<div class="muted">No guide data for this channel${p.type === 'm3u' && !S.m3uEpgUrl ? ' (add an EPG URL to this profile)' : ''}.</div>`);
+  const seen = new Set();
+  S.guideList = list.sort((a, b) => a.start - b.start).filter((x) => { const k = x.start + '|' + x.title; if (seen.has(k)) return false; seen.add(k); return true; });
+  if (!S.catchup) updateNowLine();
+  renderGuide(!quiet);
 }
+
+function canReplay(it, x, now) {
+  const days = catchupDays(it);
+  return days > 0 && x.stop <= now && x.start >= now - days * DAY && x.archive !== 0;
+}
+
+function renderGuide(scroll) {
+  const it = S.liveItem; const list = S.guideList || []; const p = S.profile;
+  const box = $('#detail');
+  if (!list.length) {
+    box.innerHTML = `<h3>TV guide</h3><div class="muted">No guide data for this channel${p.type === 'm3u' && !S.m3uEpgUrl ? ' (add an EPG URL to this profile)' : ''}.</div>`;
+    return;
+  }
+  const now = Date.now() / 1000;
+  const days = catchupDays(it);
+  const minDay = -Math.min(days, 7);
+  const offsets = [];
+  for (let o = minDay; o <= 2; o++) {
+    const a = dayStart(o), z = dayStart(o + 1);
+    if (o === 0 || list.some((x) => x.start < z && x.stop > a)) offsets.push(o);
+  }
+  if (!offsets.includes(S.guideDay)) S.guideDay = 0;
+  const a = dayStart(S.guideDay), z = dayStart(S.guideDay + 1);
+  const rows = list.filter((x) => x.start < z && x.stop > a);
+  const prevScroll = box.querySelector('.guide-rows')?.scrollTop || 0;
+  box.innerHTML = `<h3>TV guide${days ? ` <span class="hint">· tap a past show marked ▶ to watch it</span>` : ''}</h3>
+    ${offsets.length > 1 ? `<div class="days">${offsets.map((o) => `<button data-day="${o}" class="${o === S.guideDay ? 'active' : ''}">${dayLabel(o)}</button>`).join('')}</div>` : ''}
+    <div class="guide-rows">${rows.length ? rows.map((x) => {
+      const isNow = x.start <= now && x.stop > now;
+      const replay = canReplay(it, x, now);
+      const watching = S.catchup && S.catchup.start === x.start;
+      const cls = ['prog', isNow ? 'now' : '', x.stop <= now ? 'past' : '', replay || (isNow && S.catchup) ? 'clickable' : '', watching ? 'watching' : ''].join(' ');
+      const tag = watching ? '<span class="tag">▶ Watching</span>' : isNow ? `<span class="tag live">${S.catchup ? 'LIVE · tap to return' : 'LIVE'}</span>` : replay ? '<span class="tag">▶ Catch-up</span>' : '';
+      return `<div class="${cls}" data-start="${x.start}"><div class="time">${fmtTime(x.start * 1000)}–${fmtTime(x.stop * 1000)}</div><div><div>${esc(x.title)} ${tag}</div>${x.desc ? `<div class="desc">${esc(x.desc)}</div>` : ''}</div></div>`;
+    }).join('') : '<div class="muted">No programmes listed for this day.</div>'}</div>`;
+  // scroll only the guide list, never the page (keeps the video in view)
+  const rb = box.querySelector('.guide-rows'); const target = rb.querySelector('.prog.watching, .prog.now');
+  rb.scrollTop = scroll ? (target ? target.offsetTop - 60 : 0) : prevScroll;
+}
+
+$('#detail').addEventListener('click', (e) => {
+  const day = e.target.closest('[data-day]');
+  if (day) { S.guideDay = +day.dataset.day; renderGuide(false); return; }
+  const row = e.target.closest('.prog.clickable[data-start]');
+  if (!row || !S.liveItem) return;
+  const x = (S.guideList || []).find((p) => String(p.start) === row.dataset.start); if (!x) return;
+  const now = Date.now() / 1000;
+  if (x.start <= now && x.stop > now) playLive(S.liveItem); else playCatchup(x);
+});
+$('#nowBar').addEventListener('click', (e) => { if (e.target.closest('[data-golive]') && S.liveItem) playLive(S.liveItem); });
 
 function zap(delta) {
   if (S.tab !== 'live' || !S.playingKey) return;
@@ -391,7 +545,7 @@ function fillProfileSelect() {
 function switchProfile(id) {
   store.set('currentProfile', id);
   stopPlayer(); msg('Pick a channel to start watching'); $('#nowBar').innerHTML = ''; $('#detail').innerHTML = '';
-  S.playingKey = ''; nowCache.clear(); clearInterval(nowTimer);
+  S.playingKey = ''; S.liveItem = null; S.catchup = null; S.guideList = null; tzPromise = null; nowCache.clear(); clearInterval(nowTimer);
   fillProfileSelect(); loadTab();
 }
 window.openProfiles = function openProfiles() { renderProfileList(); resetForm(); $('#profileDialog').showModal(); };

@@ -130,3 +130,22 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
   #search { order: 5; max-width: none; flex-basis: 100%; }
   .tabs { overflow-x: auto; }
 }
+
+/* catch-up */
+.badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 7px; border-radius: 10px; background: #e6a23c; color: #1a1300; vertical-align: middle; }
+.badge.soft { background: #2a3550; color: #a9c2ff; font-weight: 600; }
+.cu-icon { font-size: 11px; color: #a9c2ff; margin-left: 2px; }
+.live-btn { margin-top: 8px; color: #ff6b6b; }
+.hint { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; }
+.days { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 8px; padding-bottom: 2px; }
+.days button { flex: none; padding: 5px 10px; border-radius: 14px; border: 1px solid var(--line); background: none; color: var(--muted); }
+.days button.active { background: var(--accent2); border-color: var(--accent2); color: #fff; }
+.prog.past { color: var(--muted); }
+.prog.clickable { cursor: pointer; }
+.prog.clickable:hover { background: var(--panel); }
+.prog.watching { color: #fff; background: #1b2a48; }
+.prog.watching .time { color: #e6a23c; font-weight: 600; }
+.tag { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #2a3550; color: #a9c2ff; margin-left: 4px; white-space: nowrap; }
+.tag.live { background: #4a1f24; color: #ff8a8a; }
+.guide-rows { position: relative; max-height: 42vh; overflow-y: auto; }
+@media (max-width: 700px) { .stage .detail { max-height: none; } .guide-rows { max-height: 32vh; } }

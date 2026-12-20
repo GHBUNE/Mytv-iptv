@@ -115,6 +115,12 @@ function parseM3U(text) {
         tvgId: attrs['tvg-id'] || '',
         headers: {},
       };
+      const cu = attrs.catchup || attrs['catchup-type'] || header.catchup || header['catchup-type'];
+      if (cu || attrs['tvg-rec'] || attrs.timeshift) {
+        cur.catchup = cu || 'default';
+        cur.catchupSource = attrs['catchup-source'] || header['catchup-source'] || '';
+        cur.catchupDays = Number(attrs['catchup-days'] || attrs['tvg-rec'] || attrs.timeshift || header['catchup-days'] || 7);
+      }
     } else if (line.startsWith('#EXTVLCOPT') && cur) {
       const m = line.match(/http-(user-agent|referrer|referer)=(.*)$/i);
       if (m) cur.headers[m[1].toLowerCase().startsWith('ref') ? 'Referer' : 'User-Agent'] = m[2].trim();
@@ -147,7 +153,7 @@ async function loadXmltv(url) {
   checkHttpUrl(url);
   return cached(`xmltv:${url}`, 6 * 3600e3, async () => {
     const text = await fetchText(url, 180000);
-    const from = Date.now() - 3 * 3600e3, to = Date.now() + 36 * 3600e3;
+    const from = Date.now() - 8 * 86400e3, to = Date.now() + 36 * 3600e3; // past week kept for catch-up
     const byChannel = new Map();
     const re = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/g; let m;
     while ((m = re.exec(text))) {
@@ -196,7 +202,8 @@ async function handleStream(req, res, q) {
   res.on('close', () => ac.abort());
   const r = await upstream(target.href, { headers, signal: ac.signal });
   const ct = r.headers.get('content-type') || '';
-  const isPlaylist = /mpegurl/i.test(ct) || /\.m3u8?$/i.test(new URL(r.url).pathname);
+  // a .m3u8 path that actually serves video (some catch-up servers do) must be piped, not buffered
+  const isPlaylist = /mpegurl/i.test(ct) || (/\.m3u8?$/i.test(new URL(r.url).pathname) && !/video|octet-stream|mp2t/i.test(ct));
 
   if (isPlaylist && r.ok) {
     const text = await r.text();
@@ -267,7 +274,7 @@ async function handle(req, res) {
     if (p === '/api/xmltv/schedule' && req.method === 'POST') {
       const { url: u, id } = JSON.parse(await readBody(req));
       const map = await loadXmltv(u);
-      return sendJson(res, 200, (map.get(id) || []).filter((x) => x.stop > Date.now() - 3600e3));
+      return sendJson(res, 200, map.get(id) || []);
     }
 
     res.writeHead(404); res.end('Not found');
