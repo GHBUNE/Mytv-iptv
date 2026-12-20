@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1115">
+  <title>MyTV</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img src="/icon.svg" alt=""><span>MyTV</span></div>
+    <nav class="tabs" id="tabs">
+      <button data-tab="live" class="active">Live TV</button>
+      <button data-tab="movies">Movies</button>
+      <button data-tab="series">Series</button>
+      <button data-tab="favorites">Favorites</button>
+    </nav>
+    <input id="search" type="search" placeholder="Search…" autocomplete="off">
+    <select id="profileSelect" aria-label="Profile"></select>
+    <button id="manageBtn" class="icon-btn" title="Manage profiles" aria-label="Manage profiles">⚙</button>
+  </header>
+
+  <main class="layout" id="layout">
+    <aside class="categories" id="categories" aria-label="Categories"></aside>
+    <section class="browser" id="browser" aria-label="Channels">
+      <div class="status" id="status"></div>
+      <div id="items"></div>
+    </section>
+    <section class="stage" id="stage">
+      <div class="player-wrap">
+        <video id="video" controls playsinline></video>
+        <div class="player-msg" id="playerMsg">Pick a channel to start watching</div>
+      </div>
+      <div class="now-bar" id="nowBar"></div>
+      <div class="detail" id="detail"></div>
+    </section>
+  </main>
+
+  <dialog id="profileDialog">
+    <form method="dialog" class="dlg-head">
+      <h2>Profiles</h2>
+      <button class="icon-btn" value="close" aria-label="Close">✕</button>
+    </form>
+    <ul id="profileList" class="profile-list"></ul>
+    <form id="profileForm" class="profile-form">
+      <h3 id="formTitle">Add a profile</h3>
+      <label>Type
+        <select name="type" id="ptype">
+          <option value="xtream">Xtream Codes account</option>
+          <option value="m3u">M3U playlist (incl. free channels)</option>
+        </select>
+      </label>
+      <label>Name <input name="name" required placeholder="My provider"></label>
+      <div class="xt-only">
+        <label>Server URL <input name="server" placeholder="http://example.com:8080"></label>
+        <label>Username <input name="username" autocomplete="off"></label>
+        <label>Password <input name="password" type="password" autocomplete="off"></label>
+      </div>
+      <div class="m3u-only">
+        <label>Playlist URL <input name="url" placeholder="https://…/playlist.m3u"></label>
+        <div class="presets">
+          <span>Free channels:</span>
+          <button type="button" data-preset="all">All (iptv-org)</button>
+          <input id="presetCountry" maxlength="2" placeholder="fr" aria-label="Country code">
+          <button type="button" data-preset="country">By country</button>
+        </div>
+        <label>EPG / XMLTV URL <small>(optional; used if the playlist doesn't include one)</small>
+          <input name="epgUrl" placeholder="https://…/guide.xml.gz"></label>
+      </div>
+      <input type="hidden" name="id">
+      <div class="form-actions">
+        <span id="formMsg" class="form-msg"></span>
+        <button type="button" id="testBtn">Test</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/vendor/hls.min.js"></script>
+  <script src="/vendor/mpegts.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
